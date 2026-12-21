@@ -12,7 +12,7 @@ public class SettingsActivity extends Activity {
   final Handler handler = new Handler(Looper.getMainLooper());
   final EditText[] inputs = new EditText[4];
   final int blue = 0xff4155db, ink = 0xff172039, muted = 0xff626e86, pale = 0xffedf0ff;
-  Switch hint;
+  Switch hint, lockscreen;
   LinearLayout list;
   TextView status, save, addApp;
   int[] savedTimes;
@@ -149,6 +149,13 @@ public class SettingsActivity extends Activity {
     hint.setEnabled(false);
     add(config, hint, -1, 50, 10, 0);
     add(config, text("仅在有应用静音时显示，点按通知即可管理。", 13, muted, false), -1, -2, 0, 0);
+    lockscreen = new Switch(this);
+    lockscreen.setText("允许锁屏时暂停通知");
+    lockscreen.setTextColor(ink);
+    lockscreen.setTextSize(16);
+    lockscreen.setEnabled(false);
+    add(config, lockscreen, -1, 50, 10, 0);
+    add(config, text("开启后，任何人都能在锁屏上暂停当前通知所属应用的提醒。查看和恢复任务仍需解锁。", 13, muted, false), -1, -2, 0, 0);
     save = button("保存设置", true, v -> sync("save", null));
     save.setEnabled(false);
     add(config, save, -1, 50, 16, 0);
@@ -194,6 +201,7 @@ public class SettingsActivity extends Activity {
       }
       intent.putExtra("times", times);
       intent.putExtra("show", hint.isChecked());
+      if (lockscreen.isEnabled()) intent.putExtra("allowLockscreen", lockscreen.isChecked());
     }
     final int token = ++seq;
     ResultReceiver receiver =
@@ -203,6 +211,8 @@ public class SettingsActivity extends Activity {
             seq++;
             savedTimes = b.getIntArray("times");
             boolean canAdd = b.getBoolean("canAdd", false);
+            boolean supportsLockscreen = b.containsKey("allowLockscreen");
+            lockscreen.setEnabled(supportsLockscreen);
             addApp.setEnabled(canAdd);
             addApp.setAlpha(canAdd ? 1f : .5f);
             if (!loaded || op.equals("save")) {
@@ -213,6 +223,7 @@ public class SettingsActivity extends Activity {
               }
               hint.setEnabled(true);
               hint.setChecked(b.getBoolean("show"));
+              lockscreen.setChecked(b.getBoolean("allowLockscreen", false));
               save.setEnabled(true);
               loaded = true;
             }
@@ -221,7 +232,7 @@ public class SettingsActivity extends Activity {
               toast(b.getBundle("names").getString(target, target) + " 已静音 " + minutes + " 分钟");
             else if (!op.equals("read")) toast(op.equals("save") ? "设置已保存" : "提醒已恢复");
             render(b.getBundle("active"), b.getBundle("names"));
-            if (!canAdd) status.setText("请重启系统界面以启用添加应用");
+            if (!canAdd || !supportsLockscreen) status.setText("请重启系统界面以加载新版模块");
           }
         };
     // SystemUI must not need this Activity's anonymous subclass to read the reply.

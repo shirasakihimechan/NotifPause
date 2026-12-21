@@ -32,3 +32,15 @@ Get-FileHash ./build/NotifPause-release.apk -Algorithm SHA256
 - `SettingsActivity.java` 负责管理页。它通过受签名权限保护的广播与系统界面通信。
 - `AppPicker.java` 在设置页按需加载可启动的应用，处理搜索和单次时长选择。
 - `AppPolicy.java` 供选择器和 SystemUI 共用，提交静音请求时会再次检查目标。
+
+## 菜单权限测试
+
+使用 JDK 21，在项目根目录执行以下 PowerShell 命令。测试类只参与本地测试，不打包进 APK。
+
+~~~powershell
+New-Item -ItemType Directory -Force build/policy-tests | Out-Null
+javac -encoding UTF-8 -d build/policy-tests app/src/main/java/local/houji/pause/MenuAccess.java app/src/test/java/local/houji/pause/MenuAccessTest.java
+java -cp build/policy-tests local.houji.pause.MenuAccessTest
+~~~
+
+测试覆盖熄屏、锁屏、解锁、开关状态、时长边界和菜单打开后状态变化。真机回归时，请选用无关紧要的测试通知，确认默认关闭、打开并保存、锁屏短滑、时长选择、解锁恢复、再次关闭。还需确认熄屏后旧菜单不会重新出现，锁屏菜单不显示其他静音任务。

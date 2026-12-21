@@ -19,6 +19,30 @@ public class Pause implements IXposedHookLoadPackage {
   static SharedPreferences cfg;
   static volatile int[] presets = {15, 30, 60, 120};
   static boolean indicator;
+  static final String LOCK_PREF = "allowLockscreen";
+  static volatile boolean allowLockscreen;
+  static PopupWindow activePanel;
+
+  static MenuAccess access(Context c) {
+    try {
+      KeyguardManager kg = c.getSystemService(KeyguardManager.class);
+      PowerManager power = c.getSystemService(PowerManager.class);
+      return MenuAccess.resolve(
+          power.isInteractive(), kg.isKeyguardLocked() || kg.isDeviceLocked(), allowLockscreen);
+    } catch (Throwable t) {
+      log(t);
+      return MenuAccess.CLOSED;
+    }
+  }
+
+  static void dismissMenus() {
+    try {
+      if (activeButton != null) activeButton.dismiss();
+      if (activePanel != null) activePanel.dismiss();
+    } catch (Throwable t) {
+      log(t);
+    }
+  }
 
   static void updateIndicator() {
     try {
@@ -63,6 +87,20 @@ public class Pause implements IXposedHookLoadPackage {
 
   static void setupControl() {
     cfg = ctx.getSharedPreferences("houji_pause_config", 0);
+    allowLockscreen = cfg.getBoolean(LOCK_PREF, false);
+    IntentFilter transitions = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+    transitions.addAction(Intent.ACTION_USER_PRESENT);
+    ctx.registerReceiver(
+        new BroadcastReceiver() {
+          @Override
+          public void onReceive(Context c, Intent intent) {
+            dismissMenus();
+          }
+        },
+        transitions,
+        null,
+        main,
+        Context.RECEIVER_NOT_EXPORTED);
     int[] a = presets.clone();
     for (int i = 0; i < 4; i++) a[i] = cfg.getInt("m" + i, a[i]);
     presets = a;
@@ -90,8 +128,16 @@ public class Pause implements IXposedHookLoadPackage {
                   if (v[i] < 1 || v[i] > 1440) return;
                   ed.putInt("m" + i, v[i]);
                 }
-                ok = ed.putBoolean("show", in.getBooleanExtra("show", true)).commit();
-                if (ok) presets = v.clone();
+                boolean next = in.getBooleanExtra(LOCK_PREF, allowLockscreen);
+                ok =
+                    ed.putBoolean("show", in.getBooleanExtra("show", true))
+                        .putBoolean(LOCK_PREF, next)
+                        .commit();
+                if (ok) {
+                  presets = v.clone();
+                  allowLockscreen = next;
+                  main.post(Pause::dismissMenus);
+                }
               } else if ("restore".equals(op)) {
                 String target = in.getStringExtra("target");
                 for (String p : db.getAll().keySet())
@@ -99,6 +145,7 @@ public class Pause implements IXposedHookLoadPackage {
               }
               Bundle out = new Bundle();
               out.putBoolean("canAdd", true);
+              out.putBoolean(LOCK_PREF, allowLockscreen);
               out.putString("error", error);
               out.putIntArray("times", presets);
               out.putBoolean("show", cfg.getBoolean("show", true));
@@ -248,10 +295,11 @@ public class Pause implements IXposedHookLoadPackage {
     }
   }
 
-  static void change(String p, String label, int minutes) {
+  static void change(String p, String label, int minutes, MenuAccess opened) {
     worker.post(
         () -> {
           try {
+            if (!opened.permits(access(ctx), minutes)) return;
             if (minutes == 0) {
               say(restore(p) ? label + " 已恢复" : "恢复失败，将重试");
               worker.post(timer);
@@ -278,16 +326,17 @@ public class Pause implements IXposedHookLoadPackage {
   static boolean show(Object row, View v) {
     try {
       init(v.getContext());
-      if (((KeyguardManager) ctx.getSystemService("keyguard")).isKeyguardLocked()) {
+      MenuAccess opened = access(ctx);
+      if (opened == MenuAccess.CLOSED) {
         say("请先解锁");
         return true;
       }
       Object sbn = XposedHelpers.getObjectField(row, "mSbn");
       String p = (String) XposedHelpers.callMethod(sbn, "getPackageName");
       int user = (Integer) XposedHelpers.callMethod(sbn, "getUserId");
-      String name = label(p);
+      String name = opened.showsTasks() ? label(p) : "当前应用";
       boolean allowed = user == 0 && AppPolicy.allowed(p, AppPolicy.dialer(ctx));
-      panel(v, p, name, allowed);
+      panel(v, p, name, allowed, opened);
       return true;
     } catch (Throwable t) {
       log(t);
@@ -319,7 +368,8 @@ public class Pause implements IXposedHookLoadPackage {
     return b;
   }
 
-  static void panel(View v, String p, String name, boolean allowed) {
+  static void panel(View v, String p, String name, boolean allowed, MenuAccess opened) {
+    if (activePanel != null) activePanel.dismiss();
     Context c = v.getContext();
     float d = c.getResources().getDisplayMetrics().density;
     boolean dark = (c.getResources().getConfiguration().uiMode & 48) == 32;
@@ -331,12 +381,13 @@ public class Pause implements IXposedHookLoadPackage {
     body.setPadding(pad, pad, pad, pad);
     LinearLayout title = new LinearLayout(c);
     title.setGravity(Gravity.CENTER_VERTICAL);
-    try {
-      ImageView icon = new ImageView(c);
-      icon.setImageDrawable(c.getPackageManager().getApplicationIcon(p));
-      title.addView(icon, 3 * gap, 3 * gap);
-    } catch (Throwable ignored) {
-    }
+    if (opened.showsTasks())
+      try {
+        ImageView icon = new ImageView(c);
+        icon.setImageDrawable(c.getPackageManager().getApplicationIcon(p));
+        title.addView(icon, 3 * gap, 3 * gap);
+      } catch (Throwable ignored) {
+      }
     TextView t = new TextView(c);
     t.setSingleLine(true);
     t.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -368,29 +419,30 @@ public class Pause implements IXposedHookLoadPackage {
           b.setOnClickListener(
               z -> {
                 pop.dismiss();
-                change(p, name, min);
+                change(p, name, min, opened);
               });
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, unit);
         lp.topMargin = gap;
         body.addView(line, lp);
       }
-    for (String active : db.getAll().keySet()) {
-      String n = label(active);
-      String end =
-          android.text.format.DateFormat.format("HH:mm", db.getLong(active, 0) >>> 4).toString();
-      TextView b = chip(c, "恢复 " + n + " · " + end + " 到期", dark, d);
-      b.setTextSize(13);
-      b.setPadding(gap, 0, gap, 0);
-      b.setOnClickListener(
-          z -> {
-            pop.dismiss();
-            change(active, n, 0);
-          });
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, unit);
-      lp.topMargin = gap;
-      body.addView(b, lp);
-    }
+    if (opened.showsTasks())
+      for (String active : db.getAll().keySet()) {
+        String n = label(active);
+        String end =
+            android.text.format.DateFormat.format("HH:mm", db.getLong(active, 0) >>> 4).toString();
+        TextView b = chip(c, "恢复 " + n + " · " + end + " 到期", dark, d);
+        b.setTextSize(13);
+        b.setPadding(gap, 0, gap, 0);
+        b.setOnClickListener(
+            z -> {
+              pop.dismiss();
+              change(active, n, 0, opened);
+            });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, unit);
+        lp.topMargin = gap;
+        body.addView(b, lp);
+      }
     int[] loc = new int[2];
     v.getLocationOnScreen(loc);
     int height = v.getHeight();
@@ -404,11 +456,17 @@ public class Pause implements IXposedHookLoadPackage {
     int h = Math.min(body.getMeasuredHeight(), Math.max(unit * 2, Math.max(above, below)));
     pop.setHeight(h);
     int y = below >= h || below >= above ? bottom + gap : top - gap - h;
+    if (access(c) != opened) return;
+    pop.setOnDismissListener(
+        () -> {
+          if (activePanel == pop) activePanel = null;
+        });
     pop.showAtLocation(
         v,
         Gravity.TOP | Gravity.LEFT,
         sw - pad - w,
         Math.max(5 * gap, Math.min(y, sh - h - 5 * gap)));
+    activePanel = pop;
   }
 
   static PopupWindow activeButton;
@@ -425,8 +483,8 @@ public class Pause implements IXposedHookLoadPackage {
       float d = v.getResources().getDisplayMetrics().density;
       float dx = -(Float) XposedHelpers.callMethod(helper, "getTranslation", v);
       if (dx < 22 * d || dx > v.getWidth() * .36f || ((Float) a.args[2]) > 400 * d) return;
-      if (((KeyguardManager) v.getContext().getSystemService("keyguard")).isKeyguardLocked())
-        return;
+      MenuAccess opened = access(v.getContext());
+      if (opened == MenuAccess.CLOSED) return;
       Object entry = XposedHelpers.callMethod(v, "getEntry");
       if (entry == null || XposedHelpers.getObjectField(entry, "mSbn") == null) return;
       int h = (Integer) XposedHelpers.callMethod(v, "getActualHeight");
@@ -468,6 +526,7 @@ public class Pause implements IXposedHookLoadPackage {
                 () -> {
                   try {
                     if (v.getWindowToken() != null
+                        && access(v.getContext()) == opened
                         && XposedHelpers.callMethod(v, "getEntry") == entry) show(entry, v);
                   } catch (Throwable t) {
                     log(t);
