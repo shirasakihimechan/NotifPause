@@ -14,7 +14,10 @@ public class SettingsActivity extends Activity {
   final int blue = 0xff4155db, ink = 0xff172039, muted = 0xff626e86, pale = 0xffedf0ff;
   Switch hint;
   LinearLayout list;
-  TextView status, save;
+  TextView status, save, addApp;
+  int[] savedTimes;
+  Set<String> activePackages = Collections.emptySet();
+  final Runnable refreshExpired = () -> sync("read", null);
   boolean loaded;
   int seq;
 
@@ -106,7 +109,11 @@ public class SettingsActivity extends Activity {
     TextView refresh = text("刷新", 14, blue, true);
     refresh.setGravity(Gravity.CENTER);
     refresh.setOnClickListener(v -> sync("read", null));
-    add(h, refresh, 54, 36, 0, 0);
+    add(h, refresh, 46, 40, 0, 0);
+    addApp = button("＋ 添加应用", true, v -> new AppPicker(this, activePackages));
+    addApp.setEnabled(false);
+    addApp.setAlpha(.5f);
+    add(h, addApp, 102, 40, 6, 0);
     list = box(false);
     add(active, list, -1, -2, 0, 0);
     LinearLayout config = card(root);
@@ -156,9 +163,21 @@ public class SettingsActivity extends Activity {
     sync("read", null);
   }
 
+  @Override
+  protected void onPause() {
+    handler.removeCallbacks(refreshExpired);
+    super.onPause();
+  }
+
   void sync(String op, String target) {
+    sync(op, target, 0);
+  }
+
+  void sync(String op, String target, int minutes) {
+    handler.removeCallbacks(refreshExpired);
     Intent intent = new Intent("local.houji.pause.SYNC").setPackage("com.android.systemui");
     intent.putExtra("op", op);
+    intent.putExtra("minutes", minutes);
     intent.putExtra("target", target);
     if (op.equals("save")) {
       int[] times = new int[4];
@@ -177,12 +196,15 @@ public class SettingsActivity extends Activity {
       intent.putExtra("show", hint.isChecked());
     }
     final int token = ++seq;
-    intent.putExtra(
-        "reply",
+    ResultReceiver receiver =
         new ResultReceiver(handler) {
           protected void onReceiveResult(int code, Bundle b) {
             if (token != seq || isDestroyed()) return;
             seq++;
+            savedTimes = b.getIntArray("times");
+            boolean canAdd = b.getBoolean("canAdd", false);
+            addApp.setEnabled(canAdd);
+            addApp.setAlpha(canAdd ? 1f : .5f);
             if (!loaded || op.equals("save")) {
               int[] vals = b.getIntArray("times");
               for (int i = 0; i < 4; i++) {
@@ -194,11 +216,23 @@ public class SettingsActivity extends Activity {
               save.setEnabled(true);
               loaded = true;
             }
-            if (code == 0) toast("操作未完成，请重试");
+            if (code == 0) toast(b.getString("error") == null ? "操作未完成，请重试" : b.getString("error"));
+            else if (op.equals("pause"))
+              toast(b.getBundle("names").getString(target, target) + " 已静音 " + minutes + " 分钟");
             else if (!op.equals("read")) toast(op.equals("save") ? "设置已保存" : "提醒已恢复");
             render(b.getBundle("active"), b.getBundle("names"));
+            if (!canAdd) status.setText("请重启系统界面以启用添加应用");
           }
-        });
+        };
+    // SystemUI must not need this Activity's anonymous subclass to read the reply.
+    Parcel parcel = Parcel.obtain();
+    try {
+      receiver.writeToParcel(parcel, 0);
+      parcel.setDataPosition(0);
+      intent.putExtra("reply", ResultReceiver.CREATOR.createFromParcel(parcel));
+    } finally {
+      parcel.recycle();
+    }
     BroadcastOptions options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true);
     sendBroadcast(intent, null, options.toBundle());
     handler.postDelayed(
@@ -210,6 +244,8 @@ public class SettingsActivity extends Activity {
 
   void render(Bundle active, Bundle names) {
     list.removeAllViews();
+    activePackages = new HashSet<>(active.keySet());
+    long next = Long.MAX_VALUE;
     status.setText(active.isEmpty() ? "已连接 · 当前没有静音任务" : "已连接 · " + active.size() + " 个应用静音中");
     if (active.isEmpty()) add(list, text("所有提醒均按原设置工作", 14, muted, false), -1, -2, 8, 0);
     for (String p : active.keySet()) {
@@ -222,6 +258,7 @@ public class SettingsActivity extends Activity {
       title.setEllipsize(android.text.TextUtils.TruncateAt.END);
       add(labels, title, -1, -2, 0, 0);
       long end = active.getLong(p);
+      next = Math.min(next, end);
       String when =
           end <= System.currentTimeMillis()
               ? "正在恢复"
@@ -230,6 +267,10 @@ public class SettingsActivity extends Activity {
                   + " 恢复";
       add(labels, text(when, 13, muted, false), -1, -2, 3, 0);
       add(row, button("恢复", false, v -> sync("restore", p)), 74, 40, 6, 0);
+    }
+    if (next != Long.MAX_VALUE && !isFinishing()) {
+      long delay = next - System.currentTimeMillis();
+      handler.postDelayed(refreshExpired, delay > 0 ? delay + 900 : 5000);
     }
     if (active.size() > 1)
       add(list, button("全部恢复", false, v -> sync("restore", "*")), -1, 44, 14, 0);

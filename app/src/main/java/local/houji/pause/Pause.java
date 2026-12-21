@@ -76,7 +76,13 @@ public class Pause implements IXposedHookLoadPackage {
               if (reply == null) return;
               String op = in.getStringExtra("op");
               boolean ok = true;
-              if ("save".equals(op)) {
+              String error = null;
+              if ("pause".equals(op)) {
+                String target = in.getStringExtra("target");
+                int minutes = in.getIntExtra("minutes", 0);
+                error = startPause(target, minutes, true);
+                ok = error == null;
+              } else if ("save".equals(op)) {
                 int[] v = in.getIntArrayExtra("times");
                 if (v == null || v.length != 4) return;
                 SharedPreferences.Editor ed = cfg.edit();
@@ -92,6 +98,8 @@ public class Pause implements IXposedHookLoadPackage {
                   if ("*".equals(target) || p.equals(target)) ok &= restore(p);
               }
               Bundle out = new Bundle();
+              out.putBoolean("canAdd", true);
+              out.putString("error", error);
               out.putIntArray("times", presets);
               out.putBoolean("show", cfg.getBoolean("show", true));
               Bundle active = new Bundle(), names = new Bundle();
@@ -201,36 +209,58 @@ public class Pause implements IXposedHookLoadPackage {
     return false;
   }
 
+  // Both entry points run on the same worker. Only reply after the timer and
+  // the four notification switches agree, so the app can refresh immediately.
+  static String startPause(String p, int minutes, boolean fromPicker) {
+    boolean wrote = false;
+    try {
+      if (minutes < 1 || minutes > 1440) return "请输入 1–1440 分钟";
+      if (!AppPolicy.allowed(p, AppPolicy.dialer(ctx))) return "此应用不可暂停";
+      if (fromPicker) {
+        Intent launcher =
+            new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(p);
+        if (ctx.getPackageManager().queryIntentActivities(launcher, 0).isEmpty())
+          return "未找到该应用，请刷新后重试";
+      }
+      long previous = db.getLong(p, 0);
+      int mask = (int) (previous & 15);
+      int enabled = 0;
+      for (int i = 0; i < 4; i++) if (option(p, i, null)) enabled |= 1 << i;
+      mask |= enabled;
+      if (mask == 0) return "该应用的提醒已关闭";
+      long expiry = System.currentTimeMillis() + minutes * 60000L;
+      if (!db.edit().putLong(p, (expiry << 4) | mask).commit()) {
+        if (previous == 0) db.edit().remove(p).apply();
+        else db.edit().putLong(p, previous).apply();
+        return "无法保存计时";
+      }
+      wrote = true;
+      for (int i = 0; i < 4; i++)
+        if ((enabled & (1 << i)) != 0 && option(p, i, false))
+          throw new IllegalStateException(SET[i]);
+      return null;
+    } catch (Throwable t) {
+      log(t);
+      if (wrote && !restore(p)) return "暂停失败，稍后将重试恢复";
+      return "未能暂停，请检查通知设置";
+    } finally {
+      worker.post(timer);
+    }
+  }
+
   static void change(String p, String label, int minutes) {
     worker.post(
         () -> {
           try {
             if (minutes == 0) {
               say(restore(p) ? label + " 已恢复" : "恢复失败，将重试");
-              return;
+              worker.post(timer);
+            } else {
+              String error = startPause(p, minutes, false);
+              say(error == null ? label + " 已静音 " + minutes + " 分钟" : error);
             }
-            int mask = (int) (db.getLong(p, 0) & 15);
-            for (int i = 0; i < 4; i++) if (option(p, i, null)) mask |= 1 << i;
-            if (mask == 0) {
-              say("该应用的提醒已关闭");
-              return;
-            }
-            if (!db.edit()
-                .putLong(p, ((System.currentTimeMillis() + minutes * 60000L) << 4) | mask)
-                .commit()) {
-              say("无法保存计时");
-              return;
-            }
-            for (int i = 0; i < 4; i++)
-              if ((mask & (1 << i)) != 0 && option(p, i, false))
-                throw new IllegalStateException(SET[i]);
-            say(label + " 已静音 " + minutes + " 分钟");
           } catch (Throwable t) {
             log(t);
-            restore(p);
-            say("未能完成，正在恢复");
-          } finally {
-            worker.post(timer);
           }
         });
   }
@@ -256,17 +286,7 @@ public class Pause implements IXposedHookLoadPackage {
       String p = (String) XposedHelpers.callMethod(sbn, "getPackageName");
       int user = (Integer) XposedHelpers.callMethod(sbn, "getUserId");
       String name = label(p);
-      String dial =
-          (String)
-              XposedHelpers.callMethod(ctx.getSystemService("telecom"), "getDefaultDialerPackage");
-      boolean allowed =
-          user == 0
-              && !p.equals(dial)
-              && !p.equals("android")
-              && !p.equals(UI)
-              && !p.equals("com.android.phone")
-              && !p.equals("com.android.server.telecom")
-              && !p.equals("com.android.incallui");
+      boolean allowed = user == 0 && AppPolicy.allowed(p, AppPolicy.dialer(ctx));
       panel(v, p, name, allowed);
       return true;
     } catch (Throwable t) {

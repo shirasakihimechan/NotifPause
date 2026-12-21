@@ -30,3 +30,5 @@ Get-FileHash ./build/NotifPause-release.apk -Algorithm SHA256
 - `app/src/main/assets/xposed_init` 指向 LSPosed 入口 Pause。
 - `Pause.java` 负责手势、计时、通知设置和状态提示。修改开关顺序时要同时考虑已存储的恢复位掩码。
 - `SettingsActivity.java` 负责管理页。它通过受签名权限保护的广播与系统界面通信。
+- `AppPicker.java` 在设置页按需加载可启动的应用，处理搜索和单次时长选择。
+- `AppPolicy.java` 供选择器和 SystemUI 共用，提交静音请求时会再次检查目标。

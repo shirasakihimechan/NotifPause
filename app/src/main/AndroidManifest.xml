@@ -1,7 +1,13 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.houji.pause" android:versionCode="4" android:versionName="1.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.houji.pause" android:versionCode="5" android:versionName="1.4">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
     <permission android:name="local.houji.pause.CONTROL" android:protectionLevel="signature" />
     <uses-permission android:name="local.houji.pause.CONTROL" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
     <application android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="通知小憩" android:allowBackup="false" android:hasCode="true">
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposedminversion" android:value="82" />
