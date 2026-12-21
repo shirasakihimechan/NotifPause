@@ -23,12 +23,49 @@ public class Pause implements IXposedHookLoadPackage {
   static volatile boolean allowLockscreen;
   static PopupWindow activePanel;
 
+  // Keep a reference to the process-wide monitor, never a past authentication result.
+  static volatile Object keyguardMonitor;
+
+  static void observeKeyguard(ClassLoader loader) {
+    try {
+      Class<?> type = XposedHelpers.findClass("com.android.keyguard.KeyguardUpdateMonitor", loader);
+      XposedBridge.hookAllConstructors(
+          type,
+          new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+              if (!param.hasThrowable()) keyguardMonitor = param.thisObject;
+            }
+          });
+    } catch (Throwable t) {
+      log(t);
+    }
+  }
+
+  static boolean faceVerified() {
+    Object monitor = keyguardMonitor;
+    if (monitor == null) return false;
+    try {
+      Object face = XposedHelpers.getObjectField(monitor, "mFaceAuthInteractor");
+      Object state = XposedHelpers.getObjectField(face, "isAuthenticated");
+      return Boolean.TRUE.equals(XposedHelpers.callMethod(state, "getValue"))
+          && Boolean.TRUE.equals(
+              XposedHelpers.callMethod(monitor, "getUserUnlockedWithBiometric", 0));
+    } catch (Throwable ignored) {
+      // Unknown ROMs keep the existing explicit opt-in behavior.
+      return false;
+    }
+  }
+
   static MenuAccess access(Context c) {
     try {
       KeyguardManager kg = c.getSystemService(KeyguardManager.class);
       PowerManager power = c.getSystemService(PowerManager.class);
-      return MenuAccess.resolve(
-          power.isInteractive(), kg.isKeyguardLocked() || kg.isDeviceLocked(), allowLockscreen);
+      boolean interactive = power.isInteractive();
+      boolean showing = kg.isKeyguardLocked();
+      boolean deviceLocked = kg.isDeviceLocked();
+      boolean face = interactive && showing && !deviceLocked && !allowLockscreen && faceVerified();
+      return MenuAccess.resolve(interactive, showing, deviceLocked, face, allowLockscreen);
     } catch (Throwable t) {
       log(t);
       return MenuAccess.CLOSED;
@@ -145,6 +182,7 @@ public class Pause implements IXposedHookLoadPackage {
               }
               Bundle out = new Bundle();
               out.putBoolean("canAdd", true);
+              out.putBoolean("facePause", true);
               out.putBoolean(LOCK_PREF, allowLockscreen);
               out.putString("error", error);
               out.putIntArray("times", presets);
@@ -559,6 +597,7 @@ public class Pause implements IXposedHookLoadPackage {
   public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
     if (!UI.equals(lp.packageName) || !UI.equals(lp.processName)) return;
     try {
+      observeKeyguard(lp.classLoader);
       Class<?> app = Instrumentation.class;
       XposedBridge.hookAllMethods(
           app,

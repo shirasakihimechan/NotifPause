@@ -13,13 +13,39 @@ public final class MenuAccessTest {
 
   public static void main(String[] args) {
     boolean[] states = {false, true};
-    for (boolean locked : states) {
-      for (boolean optIn : states) {
-        check(resolve(false, locked, optIn) == CLOSED, "screen off");
-        MenuAccess expected = locked ? (optIn ? LOCKED : CLOSED) : UNLOCKED;
-        check(resolve(true, locked, optIn) == expected, "interactive access");
-      }
-    }
+    for (boolean showing : states)
+      for (boolean deviceLocked : states)
+        for (boolean face : states)
+          for (boolean optIn : states) {
+            String scenario =
+                "showing="
+                    + showing
+                    + " locked="
+                    + deviceLocked
+                    + " face="
+                    + face
+                    + " optIn="
+                    + optIn;
+            check(
+                resolve(false, showing, deviceLocked, face, optIn) == CLOSED,
+                "screen off " + scenario);
+            MenuAccess result = resolve(true, showing, deviceLocked, face, optIn);
+            if (showing) {
+              check(!result.showsTasks(), "keyguard privacy " + scenario);
+              check(
+                  result.permits(result, 15) == (optIn || (face && !deviceLocked)),
+                  "keyguard pause " + scenario);
+            } else {
+              check(result == (deviceLocked ? CLOSED : UNLOCKED), "off keyguard " + scenario);
+            }
+          }
+    MenuAccess verified = resolve(true, true, false, true, false);
+    check(!verified.permits(resolve(true, true, true, true, false), 15), "device locked again");
+    check(!verified.permits(resolve(true, true, false, false, false), 15), "face lost");
+    check(
+        !verified.permits(resolve(false, true, false, true, false), 15),
+        "screen off after selection");
+    check(!verified.permits(verified, 0), "no recovery before dismissing keyguard");
     for (MenuAccess opened : MenuAccess.values()) {
       check(opened.showsTasks() == (opened == UNLOCKED), "restore list exposure");
       for (MenuAccess current : MenuAccess.values()) {

@@ -6,9 +6,16 @@ enum MenuAccess {
   LOCKED,
   UNLOCKED;
 
-  static MenuAccess resolve(boolean interactive, boolean locked, boolean optIn) {
+  static MenuAccess resolve(
+      boolean interactive,
+      boolean showing,
+      boolean deviceLocked,
+      boolean faceVerified,
+      boolean optIn) {
     if (!interactive) return CLOSED;
-    if (!locked) return UNLOCKED;
+    if (!showing) return deviceLocked ? CLOSED : UNLOCKED;
+    // A verified face can pause on the keyguard, but task history stays private.
+    if (!deviceLocked && faceVerified) return LOCKED;
     return optIn ? LOCKED : CLOSED;
   }
 
